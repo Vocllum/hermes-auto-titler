@@ -13,6 +13,7 @@ from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
 from .titler import (
+    _NO_SNAPSHOT,
     AutoTitler as _BaseAutoTitler,
     _audit_input_shape,
     _parse_decision,
@@ -53,7 +54,7 @@ class AutoTitler(_BaseAutoTitler):
         db,
         session_id: str,
         title: str,
-        expected_title: Optional[str] = None,
+        expected_title: Optional[str] = _NO_SNAPSHOT,
         *,
         bypass_limit: bool = False,
         claim_epoch: Optional[int] = None,

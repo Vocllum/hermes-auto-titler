@@ -108,18 +108,8 @@ class _EvidenceDB:
         return [copy.deepcopy(event) for event in self.events
                 if event.get("active", 1) or (include_compacted and event.get("compacted", 0))]
 
-
-class _AtomicSandbox(SandboxSqliteSessionDB):
-    def _execute_write(self, operation: Any) -> Any:
-        # Match the production CAS boundary instead of the legacy two-step fallback.
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
-            result = operation(self.conn)
-            self.conn.execute("COMMIT")
-            return result
-        except BaseException:
-            self.conn.execute("ROLLBACK")
-            raise
+    def sanitize_title(self, title: str) -> str | None:
+        return " ".join(title.split()) or None
 
 
 class _LedgerLlm:
@@ -211,9 +201,9 @@ def run_frozen(case: FrozenCase, cell: PromptCell, llm: Any, *, revision: str,
             break
     applied = case.current_title
     if action == "rename" and title:
-        applied = titler._prepare_candidate(title)
+        applied = titler._prepare_candidate(title, titler.db)
     elif action == "approve":
-        applied = titler._prepare_candidate(case.proposed_title) if case.proposed_title else None
+        applied = titler._prepare_candidate(case.proposed_title, titler.db) if case.proposed_title else None
     valid = (
         (action == "keep" and bool(case.current_title))
         or (action in ("rename", "approve") and bool(applied))
@@ -252,7 +242,7 @@ def run_evolution(case: FrozenCase, cell: PromptCell, llm: Any, workdir: str | P
     root.mkdir(parents=True, exist_ok=True)
     ledger = _LedgerLlm(llm, transport_kind=transport_kind)
     sandbox_dir = Path(tempfile.mkdtemp(prefix="paired-", dir=root))
-    db = _AtomicSandbox(sandbox_dir / "state.db")
+    db = SandboxSqliteSessionDB(sandbox_dir / "state.db")
     sid = "paired-session"
     titler = titler_class(SimpleNamespace(llm=ledger), cfg, db=db)
     titler._state_path = sandbox_dir / "state.json"
@@ -261,9 +251,7 @@ def run_evolution(case: FrozenCase, cell: PromptCell, llm: Any, workdir: str | P
     try:
         db.create_session(sid)
         if case.current_title is not None:
-            db.set_session_title(sid, case.current_title)
-            if case.initial_title_source is not None:
-                db.set_session_title_source(sid, case.initial_title_source)
+            db.seed_title(sid, case.current_title, case.initial_title_source)
         if case.current_title and hasattr(titler, "_managed_titles"):
             titler._managed_titles[sid] = case.current_title
         previous_count = 0

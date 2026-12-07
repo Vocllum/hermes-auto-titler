@@ -128,7 +128,7 @@ model: "your-model"         # any model your Hermes setup can reach
 
 **Model guidance.** The plugin runs well on small, fast instruction-following models. Prioritize consistent JSON output, multilingual comprehension, and prompt adherence over heavy reasoning. Start with Hermes' normal auxiliary title route. Before deploying an ultra-light model, test `scripts/review_sample.py` against your own session history — if you see topic drift, invalid JSON, or degraded multilingual titles on long or compacted sessions, switch to a more capable model.
 
-**Requirements:** Python ≥ 3.11 · a recent Hermes Agent.
+**Requirements:** Python ≥ 3.11 · Hermes Agent 0.23.3 or later.
 
 > **Title ownership note:** `first_title_mode` is a startup-level setting (default `builtin`): Hermes owns the first-turn title and the plugin starts from its multi-turn evolution. Set `first_title_mode: plugin` if you want the plugin to evaluate from turn 1. Neither mode ever writes host configuration, so disabling or deleting the plugin leaves Hermes' own title generator fully intact.
 >
@@ -204,11 +204,11 @@ A lightweight auxiliary model fits the intended cost profile, but verify against
 ```bash
 uv venv .venv && uv pip install --python .venv/bin/python pytest PyYAML
 .venv/bin/python -m pytest tests/ -v
-<your-hermes-checkout>/venv/bin/python scripts/integration_check.py
-<your-hermes-checkout>/venv/bin/python scripts/review_sample.py --n 20
-<your-hermes-checkout>/venv/bin/python scripts/review_sample.py --n 20 --strategy aggressive
-<your-hermes-checkout>/venv/bin/python scripts/prompt_acceptance.py --n 8 --seed 17 --output /tmp/title-experiment.jsonl
-<your-hermes-checkout>/venv/bin/python scripts/e2e_check.py <session_id>
+PYTHONPATH=<your-hermes-checkout> <your-hermes-checkout>/venv/bin/python scripts/integration_check.py
+PYTHONPATH=<your-hermes-checkout> <your-hermes-checkout>/venv/bin/python scripts/review_sample.py --n 20
+PYTHONPATH=<your-hermes-checkout> <your-hermes-checkout>/venv/bin/python scripts/review_sample.py --n 20 --strategy aggressive
+PYTHONPATH=<your-hermes-checkout> <your-hermes-checkout>/venv/bin/python scripts/prompt_acceptance.py --n 8 --seed 17 --output /tmp/title-experiment.jsonl
+PYTHONPATH=<your-hermes-checkout> <your-hermes-checkout>/venv/bin/python scripts/e2e_check.py <session_id>
 ```
 
 `review_sample.py` runs in dry-run mode, mirroring the production context config (preview lengths, trajectory limits, summary budgets).

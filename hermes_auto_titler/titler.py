@@ -1855,10 +1855,7 @@ class AutoTitler:
             if not db.set_session_title_source(session_id, TITLE_SOURCE_DERIVED):
                 return False
             # A refused write leaves the title derived rather than relabelling it llm: the store offers no conditional provenance write, so a relabel could mark a user title that landed meanwhile as automatic. The next evaluation upgrades a derived title directly.
-            written = bool(db.set_auto_title(session_id, t, source=TITLE_SOURCE_LLM))
-            if not written:
-                log.info("auto-titler %s: replacement refused after downgrade; title left derived", session_id[:12])
-            return written
+            return bool(db.set_auto_title(session_id, t, source=TITLE_SOURCE_LLM))
 
         for i in range(1, 20):
             cand = title if i == 1 else f"{title} ({i})"

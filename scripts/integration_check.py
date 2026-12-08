@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -44,8 +45,9 @@ def main() -> None:
         # Set before any host import resolves the profile, so every handle opens the temporary store.
         os.environ["HERMES_HOME"] = tmp_dir
         from hermes_auto_titler.host_store import open_session_store
-        from hermes_auto_titler.titler import MAX_TITLE_LENGTH, TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM, TITLE_SOURCE_USER, _is_title_conflict
+        from hermes_auto_titler.titler import AutoTitler, MAX_TITLE_LENGTH, TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM, TITLE_SOURCE_USER, _is_title_conflict
         from persistence.conversation import sessions as host_sessions
+        from persistence_assembly import open_persistence, profile_scope
 
         _seed()
         db = open_session_store()
@@ -74,9 +76,8 @@ def main() -> None:
             checks.append(("llm→llm auto-title no-op", "OK"))
 
             # 插件的 llm → llm 替换：先降为 derived，再由同一个宿主 CAS 写入。
-            assert db.set_session_title_source(s1, TITLE_SOURCE_DERIVED) is True
-            assert db.get_session_title_source(s1) == TITLE_SOURCE_DERIVED
-            assert db.set_auto_title(s1, "后台任务去重", source=TITLE_SOURCE_LLM) is True
+            titler = AutoTitler(None, {}, db=db)
+            assert titler._write(db, s1, "后台任务去重", expected_title="后台任务重复触发") == "后台任务去重"
             assert (db.get_session_title(s1), db.get_session_title_source(s1)) == ("后台任务去重", TITLE_SOURCE_LLM)
             checks.append(("plugin replacement path", "OK"))
 
@@ -85,6 +86,28 @@ def main() -> None:
             assert db.set_auto_title(s2, "自动标题", source=TITLE_SOURCE_LLM) is False
             assert db.get_session_title(s2) == "用户手改标题"
             checks.append(("user provenance", "OK"))
+
+            # Simulate a storage error after the real downgrade is committed.
+            with patch.object(db, "set_auto_title", side_effect=OSError("injected write failure")):
+                assert titler._write(db, s1, "新标题", expected_title="后台任务去重") is None
+            assert (db.get_session_title(s1), db.get_session_title_source(s1)) == ("后台任务去重", TITLE_SOURCE_DERIVED)
+            assert titler._early_eligible(s1)
+            titler._requeue_untitled_sessions()
+            assert s1 in titler._failed_sessions and s2 not in titler._failed_sessions
+            assert titler._write(db, s1, "后台任务去重（恢复）", expected_title="后台任务去重") == "后台任务去重（恢复）"
+            assert db.get_session_title_source(s1) == TITLE_SOURCE_LLM
+            checks.append(("failed dynamic write and derived recovery", "OK"))
+
+            def user_takes_over(session_id, title, source):
+                with open_persistence(profile_scope(), eager=True) as store:
+                    assert store.sessions.set_title(session_id, "写入间隙的手动标题")
+                return set_auto_title(session_id, title, source=source)
+
+            set_auto_title = db.set_auto_title
+            with patch.object(db, "set_auto_title", side_effect=user_takes_over):
+                assert titler._write(db, s1, "自动新标题", expected_title="后台任务去重（恢复）") is None
+            assert (db.get_session_title(s1), db.get_session_title_source(s1)) == ("写入间隙的手动标题", TITLE_SOURCE_USER)
+            checks.append(("manual takeover after downgrade", "OK"))
 
             # 被其他会话占用的标题：活跃会话持有时宿主抛出插件能识别的冲突；已结束的空会话持有时宿主会让出标题，插件靠 title_holder 先行发现并改用后缀。
             assert db.title_holder("用户手改标题", excluding=s1) == s2
@@ -95,7 +118,7 @@ def main() -> None:
             else:
                 raise AssertionError("duplicate title did not raise")
             assert db.title_holder("被占用的标题", excluding=s1) == "ghost"
-            assert db.title_holder("后台任务去重", excluding=s1) is None
+            assert db.title_holder("写入间隙的手动标题", excluding=s1) is None
             checks.append(("title holder and conflict", "OK"))
 
             # 对话读取：DISPLAY 视图取回压缩前的原始轮次，撤回轮次永不出现，include_ancestors 读取压缩谱系。
@@ -125,8 +148,6 @@ def main() -> None:
             checks.append(("session id resolution", "OK"))
 
             db.record_auxiliary_usage(s1, "hermes_auto_titler", model="probe-model", input_tokens=12, output_tokens=3, estimated_cost_usd=0.5)
-            from persistence_assembly import open_persistence, profile_scope
-
             with open_persistence(profile_scope(), eager=True) as store:
                 usage = store.usage.auxiliary_usage_by_task(s1)["hermes_auto_titler"]
             assert (usage.api_call_count, usage.tokens.input_tokens, usage.tokens.output_tokens, usage.estimated_cost_usd) == (1, 12, 3, 0.5)

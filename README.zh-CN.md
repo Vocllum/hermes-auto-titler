@@ -207,6 +207,7 @@ model: "你的模型名"         # Hermes 能访问到的任意模型
 uv venv .venv && uv pip install --python .venv/bin/python pytest PyYAML
 .venv/bin/python -m pytest tests/ -v
 PYTHONPATH=<your-hermes-checkout> <your-hermes-checkout>/venv/bin/python scripts/integration_check.py
+PYTHONPATH=<your-hermes-1.0-checkout> <your-hermes-1.0-checkout>/venv/bin/python scripts/profile_integration_check.py
 PYTHONPATH=<your-hermes-checkout> <your-hermes-checkout>/venv/bin/python scripts/review_sample.py --n 20
 PYTHONPATH=<your-hermes-checkout> <your-hermes-checkout>/venv/bin/python scripts/review_sample.py --n 20 --strategy aggressive
 PYTHONPATH=<your-hermes-checkout> <your-hermes-checkout>/venv/bin/python scripts/e2e_check.py <session_id>

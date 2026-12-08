@@ -1300,7 +1300,7 @@ def test_register_registers_hooks_and_command(monkeypatch):
     assert "on_session_end" in hooks
     assert "on_session_finalize" in hooks
     assert "autotitler" in cmds
-    assert lifecycle == ["restore", "start"]
+    assert lifecycle == []
 
     hooks.clear()
     cmds.clear()

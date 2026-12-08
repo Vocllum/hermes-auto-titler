@@ -378,8 +378,9 @@ def test_register_restores_state_before_starting_retry_loop(tmp_path, monkeypatc
                 )
             )
 
+    hooks = {}
     ctx = SimpleNamespace(
-        register_hook=lambda *args, **kwargs: None,
+        register_hook=hooks.__setitem__,
         register_command=lambda *args, **kwargs: None,
         llm=NoNetworkLlm(),
     )
@@ -388,7 +389,10 @@ def test_register_restores_state_before_starting_retry_loop(tmp_path, monkeypatc
     monkeypatch.setattr(plugin_entry, "load_config", lambda: {**DEFAULTS, "enabled": True})
 
     plugin_entry.register(ctx)
-
+    hooks["pre_llm_call"](session_id="cron", platform="cron")
+    hooks["pre_llm_call"]()
+    assert events == []
+    hooks["pre_llm_call"](session_id="s1", platform="cli")
     assert events == ["restore_state", ("start_retry_loop", True)]
 
 

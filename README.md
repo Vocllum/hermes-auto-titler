@@ -205,6 +205,7 @@ A lightweight auxiliary model fits the intended cost profile, but verify against
 uv venv .venv && uv pip install --python .venv/bin/python pytest PyYAML
 .venv/bin/python -m pytest tests/ -v
 PYTHONPATH=<your-hermes-checkout> <your-hermes-checkout>/venv/bin/python scripts/integration_check.py
+PYTHONPATH=<your-hermes-1.0-checkout> <your-hermes-1.0-checkout>/venv/bin/python scripts/profile_integration_check.py
 PYTHONPATH=<your-hermes-checkout> <your-hermes-checkout>/venv/bin/python scripts/review_sample.py --n 20
 PYTHONPATH=<your-hermes-checkout> <your-hermes-checkout>/venv/bin/python scripts/review_sample.py --n 20 --strategy aggressive
 PYTHONPATH=<your-hermes-checkout> <your-hermes-checkout>/venv/bin/python scripts/prompt_acceptance.py --n 8 --seed 17 --output /tmp/title-experiment.jsonl

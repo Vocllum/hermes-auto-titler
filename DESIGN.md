@@ -240,7 +240,9 @@ derived < llm < user
 
 会话存储句柄按解析后的 Hermes home/profile 缓存，避免跨 profile 复用同一句柄。
 
-后台 worker 优先使用宿主 `tools.thread_context.propagate_context_to_thread` 传播 profile Context；老宿主回退 `contextvars.copy_context()`。
+Hermes 首次派发正常会话的 `pre_llm_call` 时启动所属 Profile 的扫描线程。每个插件实例只启动一个，后续正常回合更新扫描所用的 Profile 上下文。扫描保留 30 秒间隔，重启后等到第一次正常回合才开始补扫。宿主卸载插件时通知扫描线程退出，已经提交的评估可以完成。
+
+在 Hermes 1.0 上，扫描线程通过宿主公开的 home 和凭据作用域接口继承正常回合所属的 Profile，避免携带当前回合的会话、路由和用量目标。旧版宿主回退到 `contextvars.copy_context()`。单次评估 worker 仍优先使用宿主 `tools.thread_context.propagate_context_to_thread`。
 
 每次真实 LLM 调用尝试通过会话存储的 `record_auxiliary_usage(...)` 记入：
 

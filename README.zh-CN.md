@@ -44,7 +44,7 @@ Hermes 可以根据开场对话生成第一版标题，但会话会发展，标�
 | **自定义提示词插槽** | `custom_instructions` 将用户指定的文本追加到 system prompt 末尾，可用于语言或前缀约定等个人偏好。默认空。 |
 | **调用次数受控** | 轮数门控、单会话冷却、来源校验、in-flight 去重和内部回合过滤，多数前台轮次不触发模型调用。 |
 | **保守表面规范化** | 保留命令、路径、代码符号等字面标识；安全边界补中英文空格，仅在当前会话有直接证据时调整大小写。 |
-| **Profile 隔离 + 可审计** | SessionDB 连接按 Hermes profile 隔离；所有标题生成调用以 `task=hermes_auto_titler` 记入用量统计。 |
+| **Profile 隔离 + 可审计** | 会话存储和后台重试按 Hermes Profile 隔离。 |
 
 > ⚠️ **隐私与数据流（启用前请看）**
 > 插件会将选中的会话片段发送给标题模型：带真实 turn 位置的 Opening、均匀跳取的 Sampled history、Recent，以及附件文件名占位。Opening / Recent 可包含每轮最后一条清洗后的 assistant 回复。压缩前原始历史不可恢复时使用摘要兜底；原始历史已恢复但被稀疏采样省略部分轮次时，摘要可作为次级压缩证据。采样范围由 `opening_turns`、`recent_turns`、`preview_chars`、`include_all_user_messages`、`user_message_threshold`、`user_message_preview_chars`、`summary_preview_chars`、`retitle_summary_chars` 等配置决定；模型请求计入所选 provider 的用量与费用。
@@ -197,9 +197,9 @@ Hermes 插件面板显示 8 项常用设置。标题模型覆盖和历史采样�
 
 **单次评估输入有边界，不是固定大小。** Opening/Recent 默认每条 `preview_chars=120`；默认 40 个用户轮的总证据预算由 Opening、均匀跳取的 Sampled history、Recent 共同分配，Sampled history 单条最多 300 字符。只有走摘要兜底路径时才额外加入最多 1,200 字符。
 
-插件请求 `max_tokens=64`，但部分 OpenAI-compatible 路由可能不会在上游严格执行输出限制。基准测试中，未受约束的模型产生了 **597 input / 1,639 output tokens**（内部推理 token 先于 JSON 输出）。应按实际 provider 的 token 计费行为规划预算，不要假定 64 output tokens 是硬上限。
+输入用量取决于会话采样和摘要设置。输出用量取决于配置的模型和供应商。
 
-**节奏门控是主要的成本防线：** 轮次间隔检查（`every_n_turns`）、单会话冷却（`min_interval_minutes`）、来源校验、in-flight 去重和后台轮次过滤共同避免冗余调用。每次调用以 `task=hermes_auto_titler` 记入 Hermes 用量统计。
+**节奏门控是主要的成本防线：** 轮次间隔检查（`every_n_turns`）、单会话冷却（`min_interval_minutes`）、来源校验、in-flight 去重和后台轮次过滤共同避免冗余调用。在 Hermes 默认的进程内插件模式下，回合内由 Hermes 记账的默认路由调用归入 `title_generation`，由插件记账的调用归入 `hermes_auto_titler`。
 
 轻量辅助模型是预期的成本画像，但应在自己的真实会话上验证——尤其是长会话和压缩会话。
 

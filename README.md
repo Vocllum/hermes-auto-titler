@@ -44,7 +44,7 @@ Hermes names a session from its opening exchange, but conversations evolve and t
 | **Custom prompt slot** | `custom_instructions` appends user-defined text to the system prompt — language preferences, prefix conventions, etc. Empty by default. |
 | **Call-efficient** | Turn-cadence gating, per-session throttling, provenance checks, in-flight dedup, and internal-turn filtering keep most foreground turns from triggering model calls. |
 | **Conservative surface cleanup** | Preserves literal identifiers (commands, paths, code symbols), adds CJK–Latin spacing, and only adjusts casing with direct conversation evidence. |
-| **Profile-isolated and auditable** | SessionDB connections are per-profile; all title calls log under `task=hermes_auto_titler` in usage metrics. |
+| **Profile-isolated and auditable** | Session storage and retry workers are scoped to each profile. |
 
 > ⚠️ **Privacy / data flow — read before enabling**
 > The plugin sends selected conversation excerpts to the title model: indexed Opening turns, evenly spaced Sampled history turns, Recent turns, and attachment filename placeholders. Opening/Recent may include the final cleaned assistant reply for each selected user turn. Compaction summaries are fallback evidence when raw pre-compaction history is unavailable, and may remain as secondary compressed evidence when recovered raw history is sampled sparsely. Sampling limits are governed by `opening_turns`, `recent_turns`, `preview_chars`, `include_all_user_messages`, `user_message_threshold`, `user_message_preview_chars`, `summary_preview_chars`, and `retitle_summary_chars`. Model requests count toward your provider's usage and billing.
@@ -195,9 +195,9 @@ Most options take effect immediately. `enabled` requires a restart if hooks were
 
 **Input size per evaluation is bounded, not fixed.** Opening and Recent use `preview_chars=120` per selected message; the default 40-user-turn evidence budget is split across Opening, evenly spaced Sampled history, and Recent. Sampled history uses up to 300 characters per selected user message. A compaction summary can add up to 1,200 characters only on the fallback path.
 
-The plugin requests `max_tokens=64`, but some OpenAI-compatible providers may not enforce output limits upstream. During benchmark runs, an unconstrained model produced **597 input / 1,639 output tokens** due to internal reasoning before emitting JSON. Budget for your provider's actual token accounting, not a hard 64-token ceiling.
+Input size depends on the conversation sampling and summary settings. Output cost depends on the configured model and provider.
 
-**Cadence gating is the primary cost guard:** turn-interval checks (`every_n_turns`), per-session cooldowns (`min_interval_minutes`), provenance validation, in-flight dedup, and background-turn filtering prevent redundant calls. Every call is logged under `task=hermes_auto_titler` in Hermes usage metrics.
+**Cadence gating is the primary cost guard:** turn-interval checks (`every_n_turns`), per-session cooldowns (`min_interval_minutes`), provenance validation, in-flight dedup, and background-turn filtering prevent redundant calls. With Hermes’ default in-process plugin mode, default-route calls accounted for by the current turn appear under `title_generation`. Calls accounted for by the plugin appear under `hermes_auto_titler`.
 
 A lightweight auxiliary model fits the intended cost profile, but verify against your own transcripts — especially long, compacted sessions.
 

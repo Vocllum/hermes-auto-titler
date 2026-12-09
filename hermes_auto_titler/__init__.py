@@ -14,6 +14,7 @@ evaluates first; it still does not rewrite ``auxiliary.title_generation``.
 from __future__ import annotations
 
 import logging
+import threading
 
 from .config import load_config
 from . import titler as _titler
@@ -49,25 +50,54 @@ def _resolve_config(ctx) -> dict:
 def register(ctx) -> None:
     """Hermes 插件入口：注册 pre_llm_call/on_session_end/on_session_finalize hook + /autotitler 命令。"""
     cfg = _resolve_config(ctx)
-    if cfg.get("enabled", True):
-        migrate_legacy_state()
+    enabled_at_load = cfg.get("enabled", True)
     titler = AutoTitler(ctx, cfg)
-    if cfg.get("enabled", True):
-        mode = str(cfg.get("first_title_mode", "builtin")).lower()
+    state_loaded = False
+    state_lock = threading.Lock()
+
+    def load_state() -> None:
+        nonlocal state_loaded
+        with state_lock:
+            if enabled_at_load and not state_loaded:
+                migrate_legacy_state()
+                titler.restore_state()
+                state_loaded = True
+
+    def session_hook(callback, *, start_scan=False):
+        def handle(**payload):
+            if (
+                not cfg.get("enabled", True)
+                or not payload.get("session_id")
+                or titler._is_internal_payload(**payload)
+            ):
+                return
+            load_state()
+            if start_scan:
+                titler.start_retry_loop()
+            callback(**payload)
+
+        return handle
+
+    handler = make_handler(titler)
+
+    def command(raw):
+        load_state()
+        return handler(raw)
+
+    if enabled_at_load:
         log.info(
-            "hermes-auto-titler: coexistence mode (first_title_mode=%s); "
-            "host title generation left untouched",
-            mode,
+            "hermes-auto-titler: coexistence mode (first_title_mode=%s); host title generation left untouched",
+            str(cfg.get("first_title_mode", "builtin")).lower(),
         )
-        ctx.register_hook("pre_llm_call", titler.on_pre_llm_call)
-        ctx.register_hook("on_session_end", titler.on_session_end)
-        # Close/finalize only queues durable work; it never starts an LLM call.
-        ctx.register_hook("on_session_finalize", titler.on_session_finalize)
-        titler.restore_state()
-        titler.start_retry_loop()
+        ctx.register_hook("pre_llm_call", session_hook(titler.on_pre_llm_call, start_scan=True))
+        ctx.register_hook("on_session_end", session_hook(titler.on_session_end))
+        ctx.register_hook("on_session_finalize", session_hook(titler.on_session_finalize))
     ctx.register_command(
         "autotitler",
-        make_handler(titler),
+        command,
         description="Inspect/configure automatic titles, rename now, or retitle sessions",
         args_hint="status|config|rename-now|retitle-all",
     )
+    on_unload = getattr(ctx, "on_unload", None)
+    if enabled_at_load and callable(on_unload):
+        on_unload(titler.stop_retry_loop)

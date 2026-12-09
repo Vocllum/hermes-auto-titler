@@ -33,6 +33,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -234,6 +235,23 @@ def _wrap_with_context(target):
     return propagate_context_to_thread(target)
 
 
+def _retry_profile_context() -> contextvars.Context:
+    try:
+        from agent.secret_scope import current_secret_scope, current_secret_scope_home, set_secret_scope
+        from hermes_constants import set_hermes_home_override
+    except ImportError:
+        return contextvars.copy_context()
+
+    # Inherit the foreground hook's profile and credentials without keeping its
+    # turn-specific model route, session, or auxiliary-usage target alive.
+    ctx = contextvars.Context()
+    ctx.run(set_hermes_home_override, get_hermes_home())
+    secrets = current_secret_scope()
+    if secrets is not None:
+        ctx.run(set_secret_scope, secrets, profile_home=current_secret_scope_home())
+    return ctx
+
+
 def _safe_audit_action(text: str) -> str:
     """Return only the parsed action for logs; never log the raw model body."""
     action, _ = _parse_decision(text)
@@ -371,7 +389,14 @@ class AutoTitler:
         self._worker_epochs: Dict[str, int] = {}
         self._closing_fenced: set[str] = set()
         self._unresolved_disk_records: Dict[str, Dict[str, Any]] = {}
-        self._state_path = state_path()
+        self._retry_thread_lock = threading.Lock()
+        self._retry_stop = threading.Event()
+        self._retry_thread: threading.Thread | None = None
+        self._retry_context: contextvars.Context | None = None
+
+    @cached_property
+    def _state_path(self) -> Path:
+        return state_path()
 
     @property
     def db(self) -> SessionStore:
@@ -613,29 +638,40 @@ class AutoTitler:
             log.info("auto-titler retry: requeued %d untitled/derived session(s)", queued)
 
     def start_retry_loop(self) -> None:
-        """Independent sweep so quota recovery does not wait for the next user turn."""
-        existing = getattr(self, "_retry_thread", None)
-        if existing is not None and existing.is_alive():
-            return
-        self._retry_stop = threading.Event()
+        """Start the profile's sweep from a foreground hook and refresh its context on later turns."""
+        with self._retry_thread_lock:
+            if self._retry_stop.is_set():
+                return
+            self._retry_context = _retry_profile_context()
+            if self._retry_thread is not None and self._retry_thread.is_alive():
+                return
+            self._retry_thread = threading.Thread(
+                target=self._run_retry_loop,
+                name="autotitler-retry",
+                daemon=True,
+            )
+            self._retry_thread.start()
 
-        def run() -> None:
+    def _run_retry_loop(self) -> None:
+        try:
+            self._run_retry_in_profile(self._requeue_untitled_sessions)
+        except Exception:
+            log.warning("auto-titler untitled requeue failed", exc_info=True)
+        while not self._retry_stop.wait(30.0):
             try:
-                self._requeue_untitled_sessions()
+                self._run_retry_in_profile(self._retry_failed_sessions)
             except Exception:
-                log.warning("auto-titler untitled requeue failed", exc_info=True)
-            while not self._retry_stop.wait(30.0):
-                try:
-                    self._retry_failed_sessions()
-                except Exception:
-                    log.warning("auto-titler retry sweep failed", exc_info=True)
+                log.warning("auto-titler retry sweep failed", exc_info=True)
 
-        self._retry_thread = threading.Thread(
-            target=_wrap_with_context(run),
-            name="autotitler-retry",
-            daemon=True,
-        )
-        self._retry_thread.start()
+    def _run_retry_in_profile(self, callback) -> None:
+        ctx = self._retry_context
+        if ctx is not None:
+            ctx.copy().run(callback)
+
+    def stop_retry_loop(self) -> None:
+        with self._retry_thread_lock:
+            self._retry_stop.set()
+            self._retry_context = None
 
     def _early_enabled(self) -> bool:
         """首轮命名开关：plugin=插件第 1 轮即评估；builtin（默认）=首轮让给内建。"""

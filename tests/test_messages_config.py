@@ -1084,7 +1084,7 @@ def test_register_never_touches_host_title_generation_config(monkeypatch):
         pkg.register(FakeCtx())
 
     assert host_writes == []
-    assert lifecycle == ["restore", "start", "restore", "start"]
+    assert lifecycle == []
 
 
 def test_first_title_mode_switch_reports_no_host_write(monkeypatch, tmp_path):

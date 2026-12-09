@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
 from .titler import (
@@ -22,6 +23,35 @@ from .titler import (
 )
 
 log = logging.getLogger(__name__)
+
+
+@contextmanager
+def _host_title_accounting(session_id: Optional[str], *, use_title_task: bool):
+    """Delegate usage only when Hermes can attribute this title call to its target."""
+    if not use_title_task:
+        yield False
+        return
+
+    try:
+        # Hermes has no public API to read the ambient accounting session.
+        from agent.aux_accounting import _accounting
+    except ImportError:
+        yield False
+        return
+
+    accounting = _accounting.get()
+    if not isinstance(accounting, tuple) or len(accounting) != 3:
+        yield False
+    elif accounting[2] == session_id:
+        yield True
+    else:
+        # A foreground hook can retry a different session. Preserve routing and
+        # credentials, but keep Hermes from charging the unrelated active turn.
+        token = _accounting.set(None)
+        try:
+            yield False
+        finally:
+            _accounting.reset(token)
 
 
 class AutoTitler(_BaseAutoTitler):
@@ -383,24 +413,22 @@ class AutoTitler(_BaseAutoTitler):
         if hasattr(self, "_last_generate_errors"):
             self._last_generate_errors[sid_key] = ""
 
+        provider = self.cfg.get("provider") or None
+        model = self.cfg.get("model") or None
+        use_title_task = not (provider or model)
+        route = {"task": "title_generation"} if use_title_task else {"provider": provider, "model": model}
         try:
-            res = self.ctx.llm.complete(
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user_prompt},
-                ],
-                **(
-                    {"task": "title_generation"}
-                    if not (self.cfg.get("provider") or self.cfg.get("model"))
-                    else {
-                        "provider": self.cfg.get("provider") or None,
-                        "model": self.cfg.get("model") or None,
-                    }
-                ),
-                temperature=0,
-                timeout=30,
-                purpose="auto-title",
-            )
+            with _host_title_accounting(session_id, use_title_task=use_title_task) as host_records_usage:
+                res = self.ctx.llm.complete(
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    **route,
+                    temperature=0,
+                    timeout=30,
+                    purpose="auto-title",
+                )
             text = getattr(res, "text", "") or ""
         except Exception as e:
             exc_type = type(e).__name__
@@ -415,7 +443,14 @@ class AutoTitler(_BaseAutoTitler):
                 self._last_generate_errors[sid_key] = typed_error
             return "error", None
 
-        self._record_usage(session_id, res)
+        usage = getattr(res, "usage", None)
+        # Hermes skips responses with no token usage. Keep the call count that
+        # Auto-Titler previously recorded for providers that omit usage.
+        if not host_records_usage or not any(
+            getattr(usage, field, 0)
+            for field in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+        ):
+            self._record_usage(session_id, res)
         log.info(
             "auto-titler %s: llm result action=%s title=%r input=%s",
             (session_id or "-")[:12],

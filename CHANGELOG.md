@@ -7,6 +7,8 @@
 
 - **Profile-scoped retries**: The first foreground turn starts one 30-second background scanner for that profile. Subsequent foreground turns refresh its context, and unloading the plugin stops the scanner on hosts with unload callbacks. After restart, historical backfill waits for the next foreground turn.
 
+- **Title usage**: Hermes records default-route title calls made in the target session's turn. Auto-Titler records explicit-route and out-of-turn calls, including retries for a different session. Each call follows one accounting path.
+
 ## 0.3.1 — 2026-10-30
 
 - **Recognition-oriented titles**: Keep accurate titles unchanged, name the sustained subject and desired outcome, and avoid letting incidental troubleshooting replace the session's purpose. The minimal, concise and detailed prompt presets keep their distinct emphasis while retaining the goal of recognizing a session later.

@@ -67,14 +67,10 @@ class _NoLlmCtx:
 def test_manifest_settings_order_and_defaults_match_runtime():
     root = Path(__file__).resolve().parent.parent
     schema = yaml.safe_load((root / "plugin.yaml").read_text())["config_schema"]
-    keys = list(schema)
-    assert len(keys) == len(set(keys)) == len(DEFAULTS) - 1  # internal 'model' is reserved
-    assert keys[:9] == [
+    assert list(schema) == [
         "enabled", "first_title_mode", "strategy", "title_style",
-        "every_n_turns", "on_close", "rename_confirmations",
-        "title_model", "provider",
+        "every_n_turns", "on_close", "rename_confirmations", "custom_instructions",
     ]
-    assert keys[-1] == "max_renames_per_session"
     for key, field in schema.items():
         expected = DEFAULTS[key]
         assert field["default"] == expected, key

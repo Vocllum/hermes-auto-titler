@@ -143,7 +143,9 @@ model: "your-model"         # any model your Hermes setup can reach
 
 ## ⚙️ Configuration
 
-Settings resolve per key, in this order: `ctx.get_config()` → host `plugins.entries.hermes-auto-titler.settings` (Hermes Desktop/CLI Plugins panel, declared by `config_schema` in `plugin.yaml`) → `~/.hermes/plugins/hermes-auto-titler/config.yaml` → built-in defaults. The local file is optional and only needs the keys you want to override; recognized keys in a legacy 0.2 `config.yaml` keep their explicit values. Invalid values fall back to defaults in the YAML entry and are reported as errors by `/autotitler config`.
+The Hermes plugin settings panel shows eight everyday controls. Advanced options such as a title-model override and history sampling are still available through existing YAML settings and `/autotitler config`.
+
+Settings resolve per key, in this order: `ctx.get_config()` → host `plugins.entries.hermes-auto-titler.settings` (the panel exposes the keys declared in `plugin.yaml`) → `~/.hermes/plugins/hermes-auto-titler/config.yaml` → built-in defaults. The local file is optional and only needs the keys you want to override; recognized keys in a legacy 0.2 `config.yaml` keep their explicit values. Invalid values fall back to defaults in the YAML entry and are reported as errors by `/autotitler config`.
 
 <details>
 <summary><b>All keys</b></summary>

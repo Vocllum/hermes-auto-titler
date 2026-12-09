@@ -145,7 +145,9 @@ model: "你的模型名"         # Hermes 能访问到的任意模型
 
 `~/.hermes/plugins/hermes-auto-titler/config.yaml` — 所有键可选；非法值回退默认值。
 
-配置逐键解析，优先级：`ctx.get_config()` → 宿主 `plugins.entries.hermes-auto-titler.settings`（由 `plugin.yaml` 的 `config_schema` 声明，在 Hermes Desktop/CLI 插件面板中渲染）→ 上述本地 `config.yaml` → 插件内置默认值。本地文件不是必须的，只写想覆盖的键即可；0.2 遗留下来的 `config.yaml` 中仍受支持的键会保留显式设置。
+Hermes 插件面板显示 8 项常用设置。标题模型覆盖和历史采样等高级选项仍可通过现有 YAML 配置或 `/autotitler config` 调整。
+
+配置逐键解析，优先级：`ctx.get_config()` → 宿主 `plugins.entries.hermes-auto-titler.settings`（面板显示 `plugin.yaml` 中声明的键）→ 上述本地 `config.yaml` → 插件内置默认值。本地文件不是必须的，只写想覆盖的键即可；0.2 遗留下来的 `config.yaml` 中仍受支持的键会保留显式设置。
 
 <details>
 <summary><b>全部配置键</b></summary>

@@ -75,27 +75,15 @@ def main() -> int:
     )
     schema = manifest.config_schema or {}
 
-    # 1. manifest declares v2 + a schema for every plugin-side default key.
+    # 1. The manifest exposes the everyday controls.
     check("manifest_version == 2", manifest.manifest_version == 2)
-    check("version is 0.3.1", manifest.version == "0.3.1")
+    check("version is 0.3.2", manifest.version == "0.3.2")
     plugin_defaults = dict(cfg_mod.DEFAULTS)
-    # `model` is the internal name of the setting declared externally as
-    # `title_model`: the host reserves the bare `model` settings root, so it
-    # must not appear in config_schema. The alias pair is the one allowed
-    # divergence between DEFAULTS and the declared schema.
-    alias_pairs = {"model": "title_model"}
-    internal_only = {k for k in plugin_defaults if k in alias_pairs}
-    check(
-        "schema covers every externally-settable DEFAULTS key",
-        (set(plugin_defaults) - internal_only) <= set(schema),
-        f"missing={sorted((set(plugin_defaults) - internal_only) - set(schema))}",
-    )
-    check(
-        "every aliased internal key has its external declaration",
-        all(alias_pairs[k] in schema for k in internal_only),
-        f"missing={[alias_pairs[k] for k in internal_only if alias_pairs[k] not in schema]}",
-    )
-    check("no schema key is unknown to DEFAULTS", set(schema) <= set(plugin_defaults))
+    panel_keys = {
+        "enabled", "first_title_mode", "strategy", "title_style",
+        "every_n_turns", "on_close", "rename_confirmations", "custom_instructions",
+    }
+    check("schema exposes only the everyday controls", set(schema) == panel_keys)
     check(
         "validate_config_schema reports nothing",
         validate_config_schema("hermes-auto-titler", schema, {}) == [],
@@ -117,7 +105,7 @@ def main() -> int:
     #    declared field invisible in the panel and unwritable from the CLI.
     fields = plugin_settings_fields("hermes-auto-titler", PLUGIN_DIR)
     rendered = {f.get("key") for f in fields}
-    check("settings fields rendered", len(fields) >= 20, f"{len(fields)} fields")
+    check("settings fields rendered", len(fields) == len(panel_keys), f"{len(fields)} fields")
     check(
         "every schema key is renderable by the host",
         set(schema) == rendered,
@@ -141,11 +129,17 @@ def main() -> int:
         get_config=lambda key, default=None: {
             "every_n_turns": 7,
             "first_title_mode": "plugin",
+            "title_model": "advanced-model",
         }.get(key, default)
     )
     eff = cfg_mod.load_config(path=PLUGIN_DIR / "config.yaml", ctx=ctx)
     check("ctx value wins (every_n_turns=7)", eff["every_n_turns"] == 7)
     check("ctx value wins (first_title_mode=plugin)", eff["first_title_mode"] == "plugin")
+
+    check(
+        "advanced title_model from ctx still reaches runtime",
+        eff["model"] == "advanced-model" and eff["title_model"] == "advanced-model",
+    )
 
     # 5. local config.yaml is the fallback below ctx.
     with tempfile.TemporaryDirectory() as td:

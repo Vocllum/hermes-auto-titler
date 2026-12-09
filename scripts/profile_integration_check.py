@@ -49,6 +49,7 @@ def check_profiles(root, *, restart=False):
     assert manifest is not None
     homes = {name: root / name for name in ("alpha", "beta")}
     managers = {}
+    turn_stores = {}
     requests = []
     fail_operator_request = True
     current = {"alpha": "first", "beta": "first"}
@@ -69,6 +70,8 @@ def check_profiles(root, *, restart=False):
         loaded = manager._plugins[PLUGIN]
         assert loaded.enabled, loaded.error
         managers[name] = manager
+        # Hermes keeps the agent accounting handle open across turns and worker calls.
+        turn_stores[name] = open_store(name)
 
     def open_store(name):
         with scope(name):
@@ -86,8 +89,19 @@ def check_profiles(root, *, restart=False):
         with open_store(name) as store:
             return store.sessions.get_title(session_id), store.sessions.get_title_source(session_id)
 
+    def assert_usage(name, session_id, task, calls, *, tokens_per_call=(3, 2)):
+        with open_store(name) as store:
+            usage = store.usage.auxiliary_usage_by_task(session_id)
+        actual = {
+            key: (row.api_call_count, row.tokens.input_tokens, row.tokens.output_tokens)
+            for key, row in usage.items()
+        }
+        expected = {task: (calls, *(count * calls for count in tokens_per_call))} if calls else {}
+        assert actual == expected, (name, session_id, actual, expected)
+
     def fire(name, hook, session_id="foreground", **payload):
-        with scope(name), open_store(name) as store:
+        with scope(name):
+            store = turn_stores[name]
             token = set_accounting_context(store, session_id, persistence=store)
             try:
                 turn = f"{session_id}-turn"
@@ -103,7 +117,7 @@ def check_profiles(root, *, restart=False):
         name, subject = next(
             (name, subject)
             for name in homes
-            for subject in ("foreground", "history", "finalize", "manual", "operator")
+            for subject in ("foreground", "history", "finalize", "manual", "operator", "target", "no-usage", "total-only")
             if f"Plan {name}-{subject}" in prompt
         )
         bearer = request.headers["Authorization"]
@@ -118,18 +132,23 @@ def check_profiles(root, *, restart=False):
         else:
             candidate = f"{name} {subject} plan"
         content = json.dumps({"action": "rename", "title": candidate})
-        return httpx.Response(200, request=request, json={
+        response = {
             "id": "title-check",
             "object": "chat.completion",
             "created": 0,
             "model": "gpt-4o-mini",
             "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
-        })
+        }
+        if subject == "total-only":
+            response["usage"] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 5}
+        elif subject != "no-usage":
+            response["usage"] = {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+        return httpx.Response(200, request=request, json=response)
 
     if not restart:
         for name, home in homes.items():
             home.mkdir()
+            title_model = "        title_model: gpt-4o-mini" if name == "beta" else ""
             (home / "config.yaml").write_text(f"""
 model:
   provider: custom
@@ -147,8 +166,10 @@ plugins:
         every_n_turns: 1
         min_interval_minutes: 0
         rename_confirmations: 0
+{title_model}
       llm:
         allow_task_override: true
+        allow_model_override: true
 """, encoding="utf-8")
     set_multiplex_active(True)
     try:
@@ -171,6 +192,7 @@ plugins:
                     "persisted finalize intent did not resume in a fresh process",
                 )
                 assert title("beta", "closed") == (None, None)
+                assert_usage("alpha", "closed", "hermes_auto_titler", 1)
                 print("fresh process stays idle and restores finalize intent on the next foreground turn | OK", flush=True)
                 return
 
@@ -200,6 +222,8 @@ plugins:
             )
             assert ("alpha", "history", "Bearer fake-alpha-rotated") in requests
             assert ("beta", "history", "Bearer fake-beta-first") in requests
+            for name in homes:
+                assert_usage(name, "history", "hermes_auto_titler", 1)
             print("30-second compensation, isolated profile credentials and credential refresh | OK", flush=True)
 
             seed("alpha", "foreground", "foreground")
@@ -211,15 +235,44 @@ plugins:
             fire("alpha", "on_session_end", completed=True)
             wait_for(lambda: title("alpha", "foreground") == ("alpha updated plan", TitleSource.LLM), "dynamic title missing")
 
+            assert_usage("alpha", "foreground", "title_generation", 2)
+
+            for subject in ("no-usage", "total-only"):
+                seed("alpha", subject, subject)
+                fire("alpha", "on_session_end", subject, completed=True)
+                wait_for(
+                    lambda: title("alpha", subject) == (f"alpha {subject} plan", TitleSource.LLM),
+                    f"title missing for {subject} response",
+                )
+                assert_usage("alpha", subject, "hermes_auto_titler", 1, tokens_per_call=(0, 0))
+
+            seed("beta", "foreground", "foreground")
+            fire("beta", "on_session_end", completed=True)
+            wait_for(lambda: title("beta", "foreground") == ("beta initial plan", TitleSource.LLM), "explicit model title missing")
+            assert_usage("beta", "foreground", "hermes_auto_titler", 1)
+
             seed("alpha", "operator", "operator")
             with scope("alpha"):
                 handler = managers["alpha"]._plugin_commands["autotitler"]["handler"]
                 assert "user title" in handler("rename-now man")
                 assert "model call failed" in handler("rename-now op")
                 assert title("alpha", "operator") == (None, None)
+                assert_usage("alpha", "operator", None, 0)
                 fail_operator_request = False
                 assert "renamed" in handler("rename-now op")
             assert title("alpha", "operator") == ("alpha operator plan", TitleSource.LLM)
+            assert_usage("alpha", "operator", "hermes_auto_titler", 1)
+
+            seed("alpha", "target", "target")
+            with scope("alpha"), open_store("alpha") as store:
+                token = set_accounting_context(store, "foreground", persistence=store)
+                try:
+                    assert "renamed" in handler("rename-now tar")
+                finally:
+                    reset_accounting_context(token)
+            assert_usage("alpha", "target", "hermes_auto_titler", 1)
+            assert_usage("alpha", "foreground", "title_generation", 2)
+            print("one usage record per call across default and explicit routes, retries and rename-now | OK", flush=True)
             assert title("alpha", "manual") == ("Pinned by user", TitleSource.USER)
             assert all(subject != "manual" for _, subject, _ in requests)
             assert scanners() == {first_scanner, beta_scanner}
@@ -239,6 +292,8 @@ plugins:
             manager.unload(PLUGIN)
         for scanner in scanners():
             scanner.join(timeout=5)
+        for store in turn_stores.values():
+            store.close()
         set_multiplex_active(False)
         assert not scanners()
 

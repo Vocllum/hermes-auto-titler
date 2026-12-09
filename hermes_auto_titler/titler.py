@@ -1776,13 +1776,7 @@ class AutoTitler:
         raise NotImplementedError("Title decision policy must be provided by policy.AutoTitler")
 
     def _record_usage(self, session_id: Optional[str], res: Any) -> None:
-        """把真实 PluginLlm 调用记入宿主存储的 record_auxiliary_usage。
-
-        必须手动记账：宿主 PluginLlm 以 task=None 调 auxiliary_client，环境
-        记账不会把它归到 hermes_auto_titler 任务（上游 #23270 的任务维度统计
-        依赖显式 task 参数）。task='hermes_auto_titler'，进 dashboard 的任务
-        维度统计。记账失败只记 debug 日志，绝不阻断评估。
-        """
+        """Record usage for calls without Hermes accounting for the target session."""
         if not session_id:
             return
         usage = getattr(res, "usage", None) or {}

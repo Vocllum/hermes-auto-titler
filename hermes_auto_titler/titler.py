@@ -36,25 +36,26 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from hermes_state import SessionDB
+from hermes_constants import get_hermes_home
 
-try:
-    # 宿主提供 profile home 解析；极老宿主没有时退回 HERMES_HOME 环境变量
-    from hermes_state import get_hermes_home
-except ImportError:  # pragma: no cover
-    def get_hermes_home():  # type: ignore[misc]
-        import os
-        from pathlib import Path
-        return Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
-
+from .host_store import SessionStore, open_session_store
 from .messages import load_context_with_summary
 from .state import StateStore
 
 log = logging.getLogger(__name__)
 
+# The values Hermes stores in sessions.title_source and its title length cap (persistence.conversation.sessions.TitleSource and MAX_TITLE_LENGTH). Spelled out so this module imports without a Hermes checkout, as the unit tests run; scripts/integration_check.py asserts they match the host.
+TITLE_SOURCE_DERIVED = "derived"
+TITLE_SOURCE_LLM = "llm"
+TITLE_SOURCE_USER = "user"
+MAX_TITLE_LENGTH = 100
+
+# The title read before the model call was not supplied; None is a real snapshot of an untitled session.
+_NO_SNAPSHOT: Any = object()
+
 # 按 hermes home 路径缓存 SessionDB：同一 profile 复用句柄（含双重检查锁），
 # 不同 profile 各建各的，避免模块级单例把首个 profile 的 DB 泄露给后续 profile。
-_dbs: Dict[str, SessionDB] = {}
+_dbs: Dict[str, SessionStore] = {}
 _db_lock = threading.Lock()
 
 # Hermes 内部平台：cron（定时任务）与 subagent（子代理）的轮次不参与标题评估
@@ -198,15 +199,17 @@ def migrate_legacy_state() -> None:
         log.warning("auto-titler legacy state cleanup failed: %s", exc)
 
 
-def get_db() -> SessionDB:
-    key = str(get_hermes_home())
+def get_db() -> SessionStore:
+    # Key by the resolved home and open that same home: a relative HERMES_HOME resolved against a changed working directory is another profile.
+    home = Path(get_hermes_home()).expanduser().resolve()
+    key = str(home)
     db = _dbs.get(key)
     if db is not None:
         return db
     with _db_lock:
         db = _dbs.get(key)
         if db is None:
-            db = SessionDB()
+            db = open_session_store(home)
             _dbs[key] = db
     return db
 
@@ -324,7 +327,7 @@ def _retry_delay(retry_class: str, class_attempts: int) -> int:
 
 
 class AutoTitler:
-    def __init__(self, ctx, cfg: dict[str, Any], db: SessionDB | None = None):
+    def __init__(self, ctx, cfg: dict[str, Any], db: SessionStore | None = None):
         self.ctx = ctx
         self.cfg = cfg
         self._db = db
@@ -371,7 +374,7 @@ class AutoTitler:
         self._state_path = state_path()
 
     @property
-    def db(self) -> SessionDB:
+    def db(self) -> SessionStore:
         return self._db or get_db()
 
     # -- hook 入口 ----------------------------------------------------------
@@ -524,13 +527,13 @@ class AutoTitler:
             try:
                 src = self.db.get_session_title_source(sid)
                 if finalize_claim is None:
-                    if src == SessionDB.TITLE_SOURCE_USER:
+                    if src == TITLE_SOURCE_USER:
                         to_remove.append(sid)
                         continue
                     cur_title = self.db.get_session_title(sid)
                     if (
                         cur_title
-                        and src == SessionDB.TITLE_SOURCE_LLM
+                        and src == TITLE_SOURCE_LLM
                         and not self._pending.get(sid)
                     ):
                         to_remove.append(sid)
@@ -578,11 +581,6 @@ class AutoTitler:
             rows = self.db.list_sessions_rich(
                 limit=200, include_children=False, order_by_last_active=True
             )
-        except TypeError:
-            try:
-                rows = self.db.list_sessions_rich(limit=200, include_children=False)
-            except Exception:
-                return
         except Exception:
             return
         now = time.monotonic()
@@ -597,13 +595,13 @@ class AutoTitler:
                     title = self.db.get_session_title(sid)
                 except Exception:
                     continue
-                if src == SessionDB.TITLE_SOURCE_USER:
+                if src == TITLE_SOURCE_USER:
                     continue
                 if src is None and title:
                     continue
-                if title and src == SessionDB.TITLE_SOURCE_LLM:
+                if title and src == TITLE_SOURCE_LLM:
                     continue
-                if title and src != SessionDB.TITLE_SOURCE_DERIVED:
+                if title and src != TITLE_SOURCE_DERIVED:
                     continue
                 self._failed_sessions[sid] = {
                     "attempts": 0,
@@ -654,9 +652,9 @@ class AutoTitler:
             src = self.db.get_session_title_source(session_id)
         except Exception:
             return False
-        if src == SessionDB.TITLE_SOURCE_USER:
+        if src == TITLE_SOURCE_USER:
             return False
-        if src == SessionDB.TITLE_SOURCE_DERIVED:
+        if src == TITLE_SOURCE_DERIVED:
             return True
         if src is None:
             try:
@@ -1155,7 +1153,7 @@ class AutoTitler:
             try:
                 base_title = raw.get("base_title")
                 base_title_known = raw.get("base_title_known", True)
-                if source == SessionDB.TITLE_SOURCE_USER:
+                if source == TITLE_SOURCE_USER:
                     continue
                 if base_title_known and current != base_title:
                     continue
@@ -1344,7 +1342,7 @@ class AutoTitler:
             src = db.get_session_title_source(session_id)
         except Exception:
             src = None
-        if src == SessionDB.TITLE_SOURCE_USER:
+        if src == TITLE_SOURCE_USER:
             # 用户权威变化使任何 stale 候选失效并移出重试账本
             self._pending.pop(session_id, None)
             with self._retry_lock:
@@ -1438,12 +1436,12 @@ class AutoTitler:
         # derived 是 Hermes 从首条用户消息截出的临时兜底，说明原生标题 LLM
         # 尚未成功升级；未命名的会话（current is None/empty）更必须生成标题。
         # 因此只要无标题或仍是 derived，或首回合 end 覆盖，就强制要求本次模型给出正式标题（rename-only）。
-        force_rename = not current or src == SessionDB.TITLE_SOURCE_DERIVED or first_turn_override
+        force_rename = not current or src == TITLE_SOURCE_DERIVED or first_turn_override
         # 评审协议：0 = 关闭（单轮评估直接改名写库）；
         # 1 = 确认 1 次（第 1 轮产生候选 pending，第 2 轮模型觉得上一轮改名可以则 approve 采用落库）；
         # derived/无标题升级、blind 终局评估及首回合 end 覆盖旁路直接提交。
         needed = 0 if (blind or first_turn_override) else int(self.cfg.get("rename_confirmations", 0))
-        review = needed >= 1 and src == SessionDB.TITLE_SOURCE_LLM and bool(current)
+        review = needed >= 1 and src == TITLE_SOURCE_LLM and bool(current)
         pending = self._pending.get(session_id) if review else None
         proposed = pending["title"] if pending else None
         if blind or first_turn_override:
@@ -1463,7 +1461,7 @@ class AutoTitler:
             _audit_input_shape(current, recent, all_user, opening, earlier_summary),
         )
         # 清理并通过存储安全校验的候选才与当前标题比较；相等 = keep
-        candidate = self._prepare_candidate(title) if title else None
+        candidate = self._prepare_candidate(title, db) if title else None
 
         if action == "error":
             # The generator keeps the provider's original error text for logs.
@@ -1623,10 +1621,10 @@ class AutoTitler:
 
     def _commit_rename(
         self,
-        db: SessionDB,
+        db: SessionStore,
         session_id: str,
         title: str,
-        expected_title: Optional[str] = None,
+        expected_title: Optional[str] = _NO_SNAPSHOT,
         *,
         bypass_limit: bool = False,
         claim_epoch: Optional[int] = None,
@@ -1634,11 +1632,11 @@ class AutoTitler:
         """实际写库 + 状态清理。title 必须是已 _prepare_candidate 的候选。"""
         # _do_evaluate() 已在模型调用前检查过一次；这里再检查一次，覆盖
         # review/pending 和并发评估之间的窗口。锁只保护插件计数，不替代
-        # SessionDB 自己的写入 CAS。
+        # _write 每次写入前的来源与标题复核。
         active_claim = claim_epoch if claim_epoch is not None else 0
         if not bypass_limit:
             current = expected_title
-            if current is None:
+            if current is None or current is _NO_SNAPSHOT:
                 try:
                     current = db.get_session_title(session_id)
                 except Exception:
@@ -1656,7 +1654,7 @@ class AutoTitler:
                 return result
 
         previous_title = expected_title
-        if previous_title is None:
+        if previous_title is None or previous_title is _NO_SNAPSHOT:
             try:
                 previous_title = db.get_session_title(session_id)
             except Exception:
@@ -1742,22 +1740,18 @@ class AutoTitler:
         raise NotImplementedError("Title decision policy must be provided by policy.AutoTitler")
 
     def _record_usage(self, session_id: Optional[str], res: Any) -> None:
-        """把真实 PluginLlm 调用记入 SessionDB.record_auxiliary_usage。
+        """把真实 PluginLlm 调用记入宿主存储的 record_auxiliary_usage。
 
         必须手动记账：宿主 PluginLlm 以 task=None 调 auxiliary_client，环境
         记账不会把它归到 hermes_auto_titler 任务（上游 #23270 的任务维度统计
         依赖显式 task 参数）。task='hermes_auto_titler'，进 dashboard 的任务
-        维度统计。老宿主 / 测试 fake 没有该 API 或 usage 字段时静默跳过，
-        绝不阻断评估。
+        维度统计。记账失败只记 debug 日志，绝不阻断评估。
         """
         if not session_id:
             return
-        rec = getattr(self.db, "record_auxiliary_usage", None)
-        if not callable(rec):
-            return
         usage = getattr(res, "usage", None) or {}
         try:
-            rec(
+            self.db.record_auxiliary_usage(
                 session_id,
                 "hermes_auto_titler",
                 model=getattr(res, "model", None) or self.cfg.get("model") or None,
@@ -1785,15 +1779,19 @@ class AutoTitler:
                 break
         return t
 
-    def _prepare_candidate(self, title: str) -> Optional[str]:
-        """Clean the title without cropping it; reject empty or over-cap content."""
+    def _prepare_candidate(self, title: str, db: SessionStore) -> Optional[str]:
+        """Clean the title without cropping it, in the form the host stores (invisible and control characters removed, whitespace collapsed), so comparison, review and the length cap see what would be written; reject empty or over-cap content."""
         t = self._clean_title(title)
         t = re.sub(r"[\s\"'“”‘’「」『』.。!！?？,，;；:：…]+$", "", t)
-        if not t or len(t) > SessionDB.MAX_TITLE_LENGTH:
+        try:
+            t = db.sanitize_title(t) or ""
+        except ValueError:
+            return None
+        if not t or len(t) > MAX_TITLE_LENGTH:
             return None
         return t
 
-    def _protected_reason(self, db: SessionDB, session_id: str) -> Optional[str]:
+    def _protected_reason(self, db: SessionStore, session_id: str) -> Optional[str]:
         """写回前的权威性复核（LLM 调用期间用户可能 /title 或出现 legacy 标题）。
 
         返回非 None 表示当前标题受保护，写回必须放弃。
@@ -1802,7 +1800,7 @@ class AutoTitler:
             src = db.get_session_title_source(session_id)
         except Exception:
             return None
-        if src == SessionDB.TITLE_SOURCE_USER:
+        if src == TITLE_SOURCE_USER:
             return "user title is authoritative (set during evaluation)"
         if src is None:
             try:
@@ -1813,10 +1811,11 @@ class AutoTitler:
                 return "legacy title (NULL provenance) is protected"
         return None
 
-    def _write(self, db: SessionDB, session_id: str, title: str, expected_title: Optional[str] = None) -> Optional[str]:
-        title = self._prepare_candidate(title)
-        if not title:
+    def _write(self, db: SessionStore, session_id: str, title: str, expected_title: Optional[str] = _NO_SNAPSHOT) -> Optional[str]:
+        prepared = self._prepare_candidate(title, db)
+        if not prepared:
             return None
+        title = prepared
 
         # 快速失败：写回前先核对一次权威性（LLM 调用期间用户可能 /title）。
         # apply() 内每次实际写尝试还会再刷新一次来源与保护，覆盖冲突重试
@@ -1832,67 +1831,36 @@ class AutoTitler:
                 src = db.get_session_title_source(session_id)
             except Exception:
                 src = None
-
-            # 无标题 / derived → llm：set_auto_title 是单事务 CAS（title +
-            # source 一起写），原子，无 crash window；legacy NULL 由上游按
-            # user 权威拒绝。
-            if src is None or src == SessionDB.TITLE_SOURCE_DERIVED:
-                return bool(
-                    db.set_auto_title(session_id, t, source=SessionDB.TITLE_SOURCE_LLM)
-                )
             # 来源在我们检查后变成了 user：永不覆盖用户标题
-            if src == SessionDB.TITLE_SOURCE_USER:
+            if src == TITLE_SOURCE_USER:
                 return False
 
-            # llm → llm：执行真正的单事务原子 CAS，杜绝 TOCTOU 竞态。
-            # 直接在 SQLite 事务中基于进入 _write 前读取到的 expected 快照比较并写入：
-            # UPDATE sessions SET title = ?, title_source = ?
-            # WHERE id = ? AND title IS ? AND title_source = 'llm'
-            # 若用户在 LLM 推理期间手动改名（或外部写入改变了 title/source），更新匹配 0 行直接失败（返回 False），
-            # 绝对不覆盖用户手改标题，也杜绝了分步 write -> readback -> restore 之间的非原子漏洞。
-            expected = expected_title if expected_title is not None else db.get_session_title(session_id)
-            def _atomic_llm_cas(conn):
-                return conn.execute(
-                    "UPDATE sessions SET title = ?, title_source = ? "
-                    "WHERE id = ? AND title IS ? AND title_source = ?",
-                    (t, SessionDB.TITLE_SOURCE_LLM, session_id, expected, SessionDB.TITLE_SOURCE_LLM),
-                ).rowcount > 0
+            # The host frees a title held by an empty ended session, a compression ancestor or a retired Bot Chat for any writer, so a name another session holds now tries the next suffix instead. This is a check, not a reservation: a session taking the name between it and the write is not covered.
+            holder = db.title_holder(t, excluding=session_id)
+            if holder:
+                raise ValueError(f"Title '{t}' is already in use by session {holder}")
 
-            exec_write = getattr(db, "_execute_write", None)
-            if callable(exec_write):
-                try:
-                    return bool(exec_write(_atomic_llm_cas))
-                except Exception as e:
-                    if _is_title_conflict(e, t):
-                        raise
-                    log.warning("auto-titler %s: atomic llm CAS execution failed: %s", session_id[:12], e)
-                    return False
+            # 无标题 / derived → llm：set_auto_title 是宿主单事务 CAS（标题与来源一起写，只覆盖更低来源）。
+            if src is None or src == TITLE_SOURCE_DERIVED:
+                return bool(db.set_auto_title(session_id, t, source=TITLE_SOURCE_LLM))
 
-            # 后备路径（极老宿主无 _execute_write 时）：严格两步 fail-closed
-            if db.set_session_title(session_id, t):
-                try:
-                    stored = db.get_session_title(session_id)
-                except Exception as e:
-                    log.warning("auto-titler %s: failed to readback title after write, failing closed: %s", session_id[:12], e)
-                    return False
-                if stored != t:
-                    log.warning("auto-titler %s: stored title %r != expected %r, aborting source recovery", session_id[:12], stored, t)
-                    return False
-                try:
-                    res_src = db.set_session_title_source(session_id, SessionDB.TITLE_SOURCE_LLM)
-                    if res_src is False:
-                        log.warning("auto-titler %s: set_session_title_source returned False, failing closed", session_id[:12])
-                        return False
-                except Exception as e:
-                    log.warning("auto-titler %s: exception during source recovery, failing closed: %s", session_id[:12], e)
-                    return False
-                return True
-            return False
+            # llm → llm: set_auto_title refuses an equal provenance, so the title is first downgraded to derived and then replaced by that same atomic write, which refuses if a user title lands in between. An external rename during the model call, including an llm title written over a session that was untitled when the call started, is caught by the snapshot check; one landing between that check and the downgrade is the remaining window.
+            try:
+                current = db.get_session_title(session_id)
+            except Exception as e:
+                log.warning("auto-titler %s: failed to read title before write, failing closed: %s", session_id[:12], e)
+                return False
+            if expected_title is not _NO_SNAPSHOT and current != expected_title:
+                return False
+            if not db.set_session_title_source(session_id, TITLE_SOURCE_DERIVED):
+                return False
+            # A refused write leaves the title derived rather than relabelling it llm: the store offers no conditional provenance write, so a relabel could mark a user title that landed meanwhile as automatic. The next evaluation upgrades a derived title directly.
+            return bool(db.set_auto_title(session_id, t, source=TITLE_SOURCE_LLM))
 
         for i in range(1, 20):
             cand = title if i == 1 else f"{title} ({i})"
             # Never cut an identifier or prefix to make room for a suffix.
-            if len(cand) > SessionDB.MAX_TITLE_LENGTH:
+            if len(cand) > MAX_TITLE_LENGTH:
                 return None
             try:
                 if apply(cand):
@@ -1928,7 +1896,7 @@ class AutoTitler:
                 src = db.get_session_title_source(sid)
             except Exception:
                 src = None
-            if src == SessionDB.TITLE_SOURCE_USER:
+            if src == TITLE_SOURCE_USER:
                 results.append({"session_id": sid, "action": "skipped", "reason": "user title"})
                 continue
             if dry_run:

@@ -63,15 +63,6 @@ def slice_prefix(events: List[Dict[str, Any]], turn: int) -> List[Dict[str, Any]
     return sliced
 
 
-def is_real_session_db_available() -> bool:
-    """检查当前环境是否能使用真实的宿主 SessionDB。"""
-    try:
-        import hermes_state
-        return hasattr(hermes_state, "SessionDB") and hasattr(hermes_state.SessionDB, "create_session")
-    except Exception:
-        return False
-
-
 class SandboxSqliteSessionDB:
     """轻量 SQLite 沙箱存储。
 
@@ -80,11 +71,6 @@ class SandboxSqliteSessionDB:
     本沙箱仅存储基础字段与 active 标志，不具备生产 SessionDB 的压缩载体结构（如 compacted、
     _compressed_summary、token_count 等），不可据此声称全历史高保真回放。
     """
-
-    MAX_TITLE_LENGTH = 100
-    TITLE_SOURCE_USER = "user"
-    TITLE_SOURCE_LLM = "llm"
-    TITLE_SOURCE_DERIVED = "derived"
 
     def __init__(self, db_path: Union[str, Path]) -> None:
         self.db_path = Path(db_path)
@@ -141,19 +127,33 @@ class SandboxSqliteSessionDB:
         return session_id
 
     def set_session_title(self, session_id: str, title: str) -> bool:
-        cur = self.conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, session_id))
+        """A user title, as the host writes it; seeding another provenance takes ``set_session_title_source`` afterwards."""
+        cur = self.conn.execute("UPDATE sessions SET title = ?, title_source = 'user' WHERE id = ?", (title, session_id))
         return cur.rowcount > 0
 
     def set_session_title_source(self, session_id: str, source: str) -> bool:
-        cur = self.conn.execute("UPDATE sessions SET title_source = ? WHERE id = ?", (source, session_id))
+        cur = self.conn.execute("UPDATE sessions SET title_source = ? WHERE id = ? AND title IS NOT NULL", (source, session_id))
         return cur.rowcount > 0
 
     def set_auto_title(self, session_id: str, title: str, source: str = "llm") -> bool:
+        """The host's precedence: an automatic title lands only over an untitled row or a strictly lower provenance (derived below llm)."""
         cur = self.conn.execute(
-            "UPDATE sessions SET title = ?, title_source = ? WHERE id = ?",
-            (title, source, session_id),
+            "UPDATE sessions SET title = ?, title_source = ? "
+            "WHERE id = ? AND (title IS NULL OR (title_source = 'derived' AND ? = 'llm'))",
+            (title, source, session_id, source),
         )
         return cur.rowcount > 0
+
+    def seed_title(self, session_id: str, title: Optional[str], source: Optional[str]) -> None:
+        """Store an exact (title, provenance) pair for a replayed session, including the legacy NULL provenance no host write produces."""
+        self.conn.execute("UPDATE sessions SET title = ?, title_source = ? WHERE id = ?", (title, source, session_id))
+
+    def sanitize_title(self, title: str) -> Optional[str]:
+        return " ".join(title.split()) or None
+
+    def title_holder(self, title: str, *, excluding: str) -> Optional[str]:
+        row = self.conn.execute("SELECT id FROM sessions WHERE title = ? AND id != ?", (title, excluding)).fetchone()
+        return row["id"] if row else None
 
     def record_auxiliary_usage(self, session_id: str, task: str, **kwargs: Any) -> None:
         pass
@@ -345,11 +345,7 @@ def make_sandbox(
             events = []
 
     # 构造独立沙箱 DB
-    if is_real_session_db_available():
-        import hermes_state
-        sandbox_db = hermes_state.SessionDB(db_path=sandbox_db_path)
-    else:
-        sandbox_db = SandboxSqliteSessionDB(db_path=sandbox_db_path)
+    sandbox_db = SandboxSqliteSessionDB(db_path=sandbox_db_path)
 
     # 写入会话元数据
     sandbox_db.create_session(
@@ -358,10 +354,8 @@ def make_sandbox(
         model=model,
         parent_session_id=parent_id,
     )
-    if title is not None and hasattr(sandbox_db, "set_session_title"):
-        sandbox_db.set_session_title(session_id, title)
-    if title_source is not None and hasattr(sandbox_db, "set_session_title_source"):
-        sandbox_db.set_session_title_source(session_id, title_source)
+    if title is not None:
+        sandbox_db.seed_title(session_id, title, title_source)
 
     # 写入切片消息
     if events:
@@ -452,12 +446,7 @@ class ReplayHarness:
         if db is not None:
             self.db = db
         else:
-            db_path = self.workdir / "state.db"
-            if is_real_session_db_available():
-                import hermes_state
-                self.db = hermes_state.SessionDB(db_path=db_path)
-            else:
-                self.db = SandboxSqliteSessionDB(db_path=db_path)
+            self.db = SandboxSqliteSessionDB(db_path=self.workdir / "state.db")
 
         # 独立上下文与 LLM
         self.mock_llm = mock_llm or MagicMock()

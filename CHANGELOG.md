@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Hermes 0.23.3 session storage**: Hermes 0.23.3 reduced `hermes_state.SessionDB` to a deprecated stand-in without the title-source constants and title methods, so every evaluation and `/autotitler rename-now` failed with `AttributeError`. The plugin now uses Hermes' storage interface (`persistence_assembly`) and declares `requires_hermes: ">=0.23.3"`; support for older hosts is removed.
+- **Safer title writes**: titles are written only through the host's `set_auto_title` compare-and-set, in the form the host stores them, and never take a name another session holds. Replacing an llm title first downgrades its source to derived. A manual title set after the downgrade wins. One set between the final snapshot check and the downgrade can still be overwritten. If the replacement fails while the old title remains, its derived source makes it eligible for early evaluation and the next startup backfill.
+
 ## 0.3.1 — 2026-10-30
 
 - **Recognition-oriented titles**: Keep accurate titles unchanged, name the sustained subject and desired outcome, and avoid letting incidental troubleshooting replace the session's purpose. The minimal, concise and detailed prompt presets keep their distinct emphasis while retaining the goal of recognizing a session later.

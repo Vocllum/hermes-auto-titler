@@ -235,17 +235,20 @@ def _wrap_with_context(target):
     return propagate_context_to_thread(target)
 
 
-def _retry_profile_context() -> contextvars.Context:
+def _title_profile_context() -> contextvars.Context:
+    """Carry the profile and its credentials without inheriting the active turn."""
+    ctx = contextvars.Context()
     try:
-        from agent.secret_scope import current_secret_scope, current_secret_scope_home, set_secret_scope
         from hermes_constants import set_hermes_home_override
     except ImportError:
-        return contextvars.copy_context()
+        pass
+    else:
+        ctx.run(set_hermes_home_override, get_hermes_home())
 
-    # Inherit the foreground hook's profile and credentials without keeping its
-    # turn-specific model route, session, or auxiliary-usage target alive.
-    ctx = contextvars.Context()
-    ctx.run(set_hermes_home_override, get_hermes_home())
+    try:
+        from agent.secret_scope import current_secret_scope, current_secret_scope_home, set_secret_scope
+    except ImportError:
+        return ctx
     secrets = current_secret_scope()
     if secrets is not None:
         ctx.run(set_secret_scope, secrets, profile_home=current_secret_scope_home())
@@ -642,7 +645,7 @@ class AutoTitler:
         with self._retry_thread_lock:
             if self._retry_stop.is_set():
                 return
-            self._retry_context = _retry_profile_context()
+            self._retry_context = _title_profile_context()
             if self._retry_thread is not None and self._retry_thread.is_alive():
                 return
             self._retry_thread = threading.Thread(

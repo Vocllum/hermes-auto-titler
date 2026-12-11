@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.3 — 2026-12-11
+## 0.3.2.1 — 2026-12-11
 
 - Title calls use the profile’s configured route and credentials outside the active turn. The plugin records each successful response against its target session through the storage interface, including synchronous cross-session retitles.
 

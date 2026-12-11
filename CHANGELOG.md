@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2.1 — 2026-12-11
+
+- Title calls use the profile’s configured route and credentials outside the active turn. The plugin records each successful response against its target session through the storage interface, including synchronous cross-session retitles.
+
 ## 0.3.2 — 2026-12-09
 
 - **Hermes 0.23.3 session storage**: Hermes 0.23.3 reduced `hermes_state.SessionDB` to a deprecated stand-in without the title-source constants and title methods, so every evaluation and `/autotitler rename-now` failed with `AttributeError`. The plugin now uses Hermes' storage interface (`persistence_assembly`) and declares `requires_hermes: ">=0.23.3"`; support for older hosts is removed.

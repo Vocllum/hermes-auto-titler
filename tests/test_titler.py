@@ -1471,7 +1471,15 @@ def test_dirty_rerun_is_dropped_when_first_eval_parks_blocked(monkeypatch):
     assert event.is_set()
 
 
-def test_worker_context_propagated_via_host_wrapper(monkeypatch, recording_threads):
+@pytest.fixture
+def profile_home_var(monkeypatch):
+    home = contextvars.ContextVar("profile_home", default="unset")
+    monkeypatch.setattr("hermes_auto_titler.titler.get_hermes_home", home.get)
+    monkeypatch.setattr(sys.modules["hermes_constants"], "set_hermes_home_override", home.set, raising=False)
+    return home
+
+
+def test_worker_context_propagated_via_host_wrapper(monkeypatch, recording_threads, profile_home_var):
     fake_tools = types.ModuleType("tools")
     fake_tc = types.ModuleType("tools.thread_context")
     wrapped = []
@@ -1489,7 +1497,7 @@ def test_worker_context_propagated_via_host_wrapper(monkeypatch, recording_threa
     monkeypatch.setitem(sys.modules, "tools", fake_tools)
     monkeypatch.setitem(sys.modules, "tools.thread_context", fake_tc)
 
-    var = contextvars.ContextVar("autotitler_host_var", default="unset")
+    var = profile_home_var
     seen = []
 
     class ContextLlm:
@@ -1509,7 +1517,7 @@ def test_worker_context_propagated_via_host_wrapper(monkeypatch, recording_threa
     assert seen == ["profile-A"]  # Context 经宿主 wrapper 传播进 worker
 
 
-def test_worker_context_fallback_stdlib(monkeypatch, recording_threads):
+def test_worker_context_fallback_stdlib(monkeypatch, recording_threads, profile_home_var):
     real_import = __import__
 
     def no_tools(name, *args, **kwargs):
@@ -1519,7 +1527,7 @@ def test_worker_context_fallback_stdlib(monkeypatch, recording_threads):
 
     monkeypatch.setattr("builtins.__import__", no_tools)
 
-    var = contextvars.ContextVar("autotitler_fallback_var", default="unset")
+    var = profile_home_var
     seen = []
 
     class ContextLlm:

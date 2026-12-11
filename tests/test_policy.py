@@ -1,4 +1,6 @@
+from contextvars import ContextVar
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from hermes_auto_titler.config import DEFAULTS
 from hermes_auto_titler.titler import AutoTitler
@@ -90,6 +92,29 @@ def make(
         db=db,
     )
     return db, llm, t
+
+
+def test_cross_session_title_records_once_without_inheriting_the_active_turn():
+    db, llm, titler = make()
+    active_turn = ContextVar("active_turn", default=None)
+    db.record_auxiliary_usage = Mock()
+
+    def complete(**route):
+        assert route["task"] == "title_generation"
+        assert active_turn.get() is None
+        return SimpleNamespace(text=dec("keep"), usage=SimpleNamespace(input_tokens=4))
+
+    llm.complete = complete
+    token = active_turn.set("foreground")
+    try:
+        titler.evaluate("target", force=True)
+        assert active_turn.get() == "foreground"
+    finally:
+        active_turn.reset(token)
+    db.record_auxiliary_usage.assert_called_once()
+    call = db.record_auxiliary_usage.call_args
+    assert call.args == ("target", "hermes_auto_titler")
+    assert call.kwargs["input_tokens"] == 4
 
 
 def test_two_confirmations_require_two_followup_endorsements():

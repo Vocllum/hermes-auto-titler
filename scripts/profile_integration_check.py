@@ -123,8 +123,7 @@ def check_profiles(root, *, restart=False):
         bearer = request.headers["Authorization"]
         requests.append((name, subject, bearer))
         assert bearer == f"Bearer fake-{name}-{current[name]}", (name, subject, bearer)
-        if subject in {"history", "finalize"}:
-            assert not isinstance(current_scope(), TurnScope)
+        assert not isinstance(current_scope(), TurnScope)
         if subject == "operator" and fail_operator_request:
             return httpx.Response(400, request=request, json={"error": {"message": "injected provider failure"}})
         if subject == "foreground":
@@ -235,7 +234,7 @@ plugins:
             fire("alpha", "on_session_end", completed=True)
             wait_for(lambda: title("alpha", "foreground") == ("alpha updated plan", TitleSource.LLM), "dynamic title missing")
 
-            assert_usage("alpha", "foreground", "title_generation", 2)
+            assert_usage("alpha", "foreground", "hermes_auto_titler", 2)
 
             for subject in ("no-usage", "total-only"):
                 seed("alpha", subject, subject)
@@ -271,7 +270,7 @@ plugins:
                 finally:
                     reset_accounting_context(token)
             assert_usage("alpha", "target", "hermes_auto_titler", 1)
-            assert_usage("alpha", "foreground", "title_generation", 2)
+            assert_usage("alpha", "foreground", "hermes_auto_titler", 2)
             print("one usage record per call across default and explicit routes, retries and rename-now | OK", flush=True)
             assert title("alpha", "manual") == ("Pinned by user", TitleSource.USER)
             assert all(subject != "manual" for _, subject, _ in requests)

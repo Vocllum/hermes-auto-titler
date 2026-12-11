@@ -1,0 +1,29 @@
+name: Publish v0.3.2.1
+on:
+  push:
+    branches: [release/publish-v0.3.2.1]
+    paths: [.github/workflows/publish-v0.3.2.1.yml]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the tested catalog revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+          ## 修复
+
+          在默认进程内模式下，标题生成沿用目标 profile 的配置和凭据。即使在会话 A 中手动为会话 B 改名，也只给 B 记一次用量。手动改名仍然同步返回结果。
+
+          ## Fix
+
+          Title generation now records each successful call against its target session through the usage store. Cross-session retitles keep the profile's credentials and return synchronously. The plugin no longer accesses Hermes' private accounting context.
+
+          Verified with the Hermes 1.0 multi-profile integration test. Separate plugin-host RPC mode remains unverified.
+
+          [Changes since v0.3.2](https://github.com/Vocllum/hermes-auto-titler/compare/v0.3.2...v0.3.2.1)
+          NOTES
+          gh release create v0.3.2.1 --repo Vocllum/hermes-auto-titler --target 197240312f8c4d4b42ae1068a727789bf2a28474 --title "v0.3.2.1 — Title usage accounting fix" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
